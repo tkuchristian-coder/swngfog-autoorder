@@ -18,6 +18,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: main                   # 抓「執行當下」最新 main,而非觸發當下的舊 commit
+                                      # (排隊中的 run 才看得到之後才 commit 的 .paused)
           persist-credentials: true   # 保留 GITHUB_TOKEN 以供 push 使用
 
       - name: Set up Python
@@ -37,4 +39,7 @@ jobs:
         env:
           SWNGFOG_API_KEY: ${{ secrets.SWNGFOG_API_KEY }}
           GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD }}
-        run: python main.py
+        run: |
+          # 開跑前再同步一次,涵蓋安裝套件期間才 push 的 .paused
+          git pull --ff-only origin main || echo "[警告] git pull 失敗,用 checkout 版本"
+          python main.py
