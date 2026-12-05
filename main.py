@@ -26,6 +26,7 @@ from config import (
     SWNGFOG_API_KEY, SWNGFOG_API_URL,
     SHEET_ID, SHEET_TAB_NAME,
     START_ROW, SERVICE_MAP, MANUAL_SERVICES, SKIP_LINKS, ALLOWED_SERVICES, SERVICE_BATCH_SIZE,
+    MANUAL_NOTIFY_START_ROW,
     COL_ORDER_NO, COL_SERVICE, COL_LINK, COL_QTY, COL_AI_TAG, COL_STATUS,
     COL_FOG_IDS, COL_DELIVERY,
     BATCH_SIZE, AI_TAG_START_ROW,
@@ -554,8 +555,35 @@ def process_orders(dry_run: bool = False):
                 print(f"  [警告] 寫入「已通知人工」標記失敗:{e}")
             continue
 
-        # 白名單過濾:只處理 ALLOWED_SERVICES 內的服務,其餘靜默跳過(不寄 email)
+        # 白名單過濾:只自動下 ALLOWED_SERVICES 內的服務。
+        # 其餘服務(真人粉、高品質、內部使用…)需要人工 → 寄 email + 標「已通知人工」。
+        # (原本這裡直接靜默跳過,排在人工寄信之前,導致 8/31 起人工單都沒寄信)
+        # 只處理 MANUAL_NOTIFY_START_ROW 之後的列,避免一次對歷史舊單狂寄。
         if ALLOWED_SERVICES and service_name not in ALLOWED_SERVICES:
+            if row_num < MANUAL_NOTIFY_START_ROW or "取消" in status:
+                continue
+            msg = f"[人工處理] 列{row_num} 訂單#{order_no}：{service_name} × {qty_raw}，需手動安排"
+            print(msg)
+            errors.append(msg)
+            send_alert_email(
+                subject=f"[swngfog] 需要安排：{service_name} × {qty_raw}（訂單#{order_no}）",
+                body=(
+                    f"以下訂單需要人工安排，請手動到供應商下單：\n\n"
+                    f"  列號   ：{row_num}\n"
+                    f"  訂單號 ：{order_no}\n"
+                    f"  服務   ：{service_name}\n"
+                    f"  IGID  ：{link_raw}\n"
+                    f"  數量   ：{qty_raw}\n\n"
+                    f"此服務不在自動下單白名單，請手動處理。\n\n"
+                    f"提示：腳本已將 I 欄標記為「已通知人工」，下次掃描不會再寄 email。\n"
+                    f"      你手動處理完後，請把 I 欄改成「完成」。"
+                ),
+            )
+            try:
+                ws.update_cell(row_num, COL_STATUS + 1, "已通知人工")
+                print(f"  [✓] 已標記列{row_num} I欄為「已通知人工」(下次掃描不再寄 email)")
+            except Exception as e:
+                print(f"  [警告] 寫入「已通知人工」標記失敗：{e}")
             continue
 
         # ── 跳過名單：C 欄（IGID/連結）命中 SKIP_LINKS → 直接標記完成，不送 swngfog ──

@@ -36,6 +36,10 @@ SERVICE_MAP = {
 # 空集合 () 或 None 表示不啟用白名單（走原本 SERVICE_MAP / MANUAL_SERVICES 邏輯）
 ALLOWED_SERVICES = {"普通台灣粉", "快速台灣粉", "台灣讚", "台灣自動讚", "台港華人讚"}
 
+# 白名單外的服務(真人粉、高品質、內部使用…)從這列起寄 email 通知人工 + 標「已通知人工」
+# 更早的舊列不寄(避免一次狂寄歷史單)
+MANUAL_NOTIFY_START_ROW = 9270
+
 # ── 每服務下單單位（override 預設 BATCH_SIZE）──
 # 未列出的服務走 BATCH_SIZE 預設值
 # 註：此值同時作為該服務的最低單位（min quantity）；餘量小於此值時併入最後一批
