@@ -2,10 +2,16 @@
 Query swngfog status for a list of OIDs, output JSON per-OID.
 Read-only, no cancel.
 """
-import os, sys, json, time, urllib.request, urllib.parse
+import os, sys, json, time
+import requests  # 跟 main.py 一樣用 requests(原本的寫法被 swngfog 回 403)
 
 API_KEY = os.environ["SWNGFOG_API_KEY"]
 API_URL = "https://www.swngfog.com/api/v1"
+
+def _post(data, timeout):
+    resp = requests.post(API_URL, data=data, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()
 
 oids_str = os.environ.get("OIDS", "").strip()
 if not oids_str:
@@ -16,10 +22,10 @@ print(f"查 {len(oids)} 個 OID status\n")
 results = {}
 for i, oid in enumerate(oids):
     try:
-        r = urllib.request.Request(API_URL, data=urllib.parse.urlencode({
+        r = {
             "key": API_KEY, "action": "status", "order": str(oid)
-        }).encode())
-        v = json.loads(urllib.request.urlopen(r, timeout=20).read())
+        }
+        v = _post(r, 20)
         results[oid] = v
     except Exception as e:
         results[oid] = {"error": str(e)}

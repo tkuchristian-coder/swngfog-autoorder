@@ -2,10 +2,16 @@
 Cancel active swngfog orders.
 讀環境變數 OIDS（逗號分隔），先查 status，只 cancel 還是 active 的。
 """
-import os, sys, json, time, urllib.request, urllib.parse
+import os, sys, json, time
+import requests  # 跟 main.py 一樣用 requests(原本的寫法被 swngfog 回 403)
 
 API_KEY = os.environ["SWNGFOG_API_KEY"]
 API_URL = "https://www.swngfog.com/api/v1"
+
+def _post(data, timeout):
+    resp = requests.post(API_URL, data=data, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()
 
 oids_str = os.environ.get("OIDS", "").strip()
 if not oids_str:
@@ -18,10 +24,10 @@ active, terminated = [], []
 
 def query_status_single(oid):
     """單筆 status 查詢，避開 batch 403。"""
-    r = urllib.request.Request(API_URL, data=urllib.parse.urlencode({
+    r = {
         "key": API_KEY, "action": "status", "order": str(oid)
-    }).encode())
-    return json.loads(urllib.request.urlopen(r, timeout=20).read())
+    }
+    return _post(r, 20)
 
 print(f"逐筆查 status ({len(oids)} 筆)…")
 for i, oid in enumerate(oids):
@@ -62,10 +68,10 @@ if not active:
 active_oids = [o for o, _, _ in active]
 print(f"\n=== 開始 cancel {len(active_oids)} 筆 ===")
 try:
-    r = urllib.request.Request(API_URL, data=urllib.parse.urlencode({
+    r = {
         "key": API_KEY, "action": "cancel", "orders": ",".join(str(o) for o in active_oids)
-    }).encode())
-    result = json.loads(urllib.request.urlopen(r, timeout=60).read())
+    }
+    result = _post(r, 60)
     print(f"batch cancel 結果：")
     print(json.dumps(result, indent=2, ensure_ascii=False))
 except Exception as e:
@@ -73,10 +79,10 @@ except Exception as e:
     ok = fail = 0
     for oid in active_oids:
         try:
-            r = urllib.request.Request(API_URL, data=urllib.parse.urlencode({
+            r = {
                 "key": API_KEY, "action": "cancel", "order": str(oid)
-            }).encode())
-            res = json.loads(urllib.request.urlopen(r, timeout=20).read())
+            }
+            res = _post(r, 20)
             print(f"  {oid}: {res}")
             ok += 1
         except Exception as ee:
