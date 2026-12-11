@@ -11,7 +11,7 @@ on:
 jobs:
   cancel:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,4 +22,4 @@ jobs:
         env:
           SWNGFOG_API_KEY: ${{ secrets.SWNGFOG_API_KEY }}
           OIDS: ${{ github.event.inputs.oids }}
-        run: python cancel_active.py
+        run: python -u cancel_active.py
