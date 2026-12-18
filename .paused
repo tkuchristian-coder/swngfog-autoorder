@@ -1,7 +1,0 @@
-Paused at 2026-12-18 10:53:18
-Row: 9903
-Order: #171387
-Remaining qty: 255
-
-充值後請刪除此檔:
-  rm .paused && git commit -am 'resume' && git push
