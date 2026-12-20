@@ -82,6 +82,21 @@ COL_STATUS   = 8   # I欄：下單狀態(main.py 寫入:等待處理/處理中/�
 COL_FOG_IDS  = 9   # J欄：fog 訂單 ID 記錄(first-last 範圍,供 verify 查交付)
 COL_DELIVERY = 10  # K欄：實際交付狀態(verify_delivery.py 寫入:已到帳/派送中:X%/異常)
 
+# ── smmengine.com:台灣讚 / 台灣自動讚 / 陳輝自動讚 改走這裡(smm_engine.py)──────
+SMM_API_URL     = "https://smmengine.com/api/v2"
+SMM_API_KEY     = os.environ.get("SMMENGINE_API_KEY", "")
+SMM_SERVICE_ID  = 1077            # Instagram Chinese Likes [Traditional](min 5 / max 2000)
+SMM_SERVICES    = {"台灣讚", "台灣自動讚", "陳輝自動讚/台港華人"}
+SMM_START_ROW   = 10035           # 從這列起上面 3 種服務走 smmengine;之前的列照舊
+SMM_MIN_QTY     = 5               # 下單/補單最低數量;Partial 剩餘 < 5 → 寄信
+SMM_MAX_QTY     = 2000            # 服務上限;超過 → 寄信人工
+SMM_MAX_REFILLS = 3               # Partial 最多補 3 次;第 3 次補單仍 Partial → 寄信
+SMM_TAG         = "引擎下單"      # 全部完成後 G 欄寫這個
+# I 欄狀態
+SMM_ST_PLACING   = "smm下單中"    # 送出新單前先標;若腳本中途掛掉,下一輪看到會寄信請人工確認
+SMM_ST_ACTIVE    = "smm處理中"    # 已下單,等每 6 小時的追蹤
+SMM_ST_REFILLING = "smm補單中"    # 送出補單前先標
+
 # 從哪一行起才寫 AI下單 標記（G欄）
 AI_TAG_START_ROW = 818
 

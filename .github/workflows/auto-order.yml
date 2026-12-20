@@ -38,6 +38,7 @@ jobs:
       - name: Run auto-order script
         env:
           SWNGFOG_API_KEY: ${{ secrets.SWNGFOG_API_KEY }}
+          SMMENGINE_API_KEY: ${{ secrets.SMMENGINE_API_KEY }}
           GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD }}
         run: |
           # 開跑前再同步一次,涵蓋安裝套件期間才 push 的 .paused

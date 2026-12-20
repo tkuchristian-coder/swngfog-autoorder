@@ -32,6 +32,7 @@ from config import (
     BATCH_SIZE, AI_TAG_START_ROW,
     ALERT_EMAIL_TO, ALERT_EMAIL_FROM, ALERT_EMAIL_PASSWORD,
 )
+import smm_engine   # 台灣讚 / 台灣自動讚 / 陳輝自動讚 (SMM_START_ROW 起) 改走 smmengine.com
 
 CREDENTIALS_FILE = os.path.join(os.path.dirname(__file__), "credentials.json")
 PAUSE_FLAG_FILE  = os.path.join(os.path.dirname(__file__), ".paused")
@@ -428,6 +429,7 @@ def process_orders(dry_run: bool = False):
     # pause_due_to_balance 會 commit .paused + push,下輪 workflow 讀到就退出。
     # 但現在加 auto-resume: 若 .paused 存在且 swngfog 餘額 >= 門檻,自動刪掉 .paused
     # (每日最多 N 次,避免 balance 剛好勉強夠的 loop)。
+    fog_paused = False
     if os.path.exists(PAUSE_FLAG_FILE):
         print("[⛔ PAUSED] 偵測到 .paused flag")
         try:
@@ -439,7 +441,8 @@ def process_orders(dry_run: bool = False):
             print("[auto-resume] 繼續執行處理流程...\n")
         else:
             print("  → 人工充值後執行: rm .paused && git commit -am 'resume' && git push")
-            return
+            print("  → fog 暫停中,只跑 smmengine 下單")
+            fog_paused = True   # fog 餘額不足不影響 smmengine,smm 下單照跑
 
     print("連接 Google Sheets...")
     gc = get_gspread_client()
@@ -467,6 +470,22 @@ def process_orders(dry_run: bool = False):
 
     all_rows = gsheet_retry(lambda: ws.get_all_values())
     print(f"共讀取 {len(all_rows)} 列，從第 {START_ROW} 列開始處理\n")
+
+    # ── smmengine 下新單(台灣讚 / 台灣自動讚 / 陳輝自動讚,SMM_START_ROW 起)──
+    # Partial 追蹤補單在 smm-track workflow(每 6 小時),這裡只下新單
+    try:
+        smm_engine.place_new_orders(ws, all_rows, dry_run=dry_run)
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[smm 💥] smmengine 下單流程錯誤:{e}\n{tb}")
+        send_alert_email(
+            subject="[smmengine] 💥 下單流程錯誤",
+            body=f"{e}\n\n{tb}\n\n若有列停在「smm下單中」,下一輪會寄信請你確認是否已下單。",
+        )
+    print()
+    if fog_paused:
+        return
 
     total_api_calls = 0
     total_orders = 0
@@ -502,6 +521,11 @@ def process_orders(dry_run: bool = False):
         # 跳過已通知人工（避免每輪重複寄 email）
         # 等實際完成後人工把 I 欄改成「完成」即可
         if status.strip() == "已通知人工":
+            continue
+
+        # smmengine 的列(smm下單中 / smm處理中 / smm補單中)與待下單的 smm 列都交給 smm_engine,
+        # fog 流程完全不碰(否則非預期狀態會被當成待下單 → 重複下單)
+        if status.startswith("smm") or smm_engine.is_smm_row(row_num, service_name):
             continue
 
         # ── 防手動移列 race ──────────────────────────────────

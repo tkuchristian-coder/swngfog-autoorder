@@ -1,0 +1,46 @@
+name: smmengine Partial Track
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'      # 每 6 小時(UTC 0/6/12/18 = 台灣 8/14/20/2 點;GitHub 排程可能延遲)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'track = 追蹤 + Partial 補單;check = 只查餘額/服務/狀態,不下單'
+        type: choice
+        options: [track, check]
+        default: track
+
+concurrency:
+  group: smm-track             # 追蹤不會兩個同時跑(補單防重複)
+  cancel-in-progress: false
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install gspread google-auth requests
+
+      - name: Decode credentials.json
+        run: |
+          echo "${{ secrets.GOOGLE_CREDENTIALS }}" | base64 --decode > credentials.json
+
+      - name: Run smm_engine
+        env:
+          SMMENGINE_API_KEY: ${{ secrets.SMMENGINE_API_KEY }}
+          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD }}
+          MODE: ${{ inputs.mode || 'track' }}
+        run: python -u smm_engine.py "$MODE"
