@@ -96,6 +96,8 @@ SMM_TAG         = "引擎下單"      # 全部完成後 G 欄寫這個
 SMM_ST_PLACING   = "smm下單中"    # 送出新單前先標;若腳本中途掛掉,下一輪看到會寄信請人工確認
 SMM_ST_ACTIVE    = "smm處理中"    # 已下單,等每 6 小時的追蹤
 SMM_ST_REFILLING = "smm補單中"    # 送出補單前先標
+SMM_ST_WAITING   = "smm等待中"    # 同連結已有進行中的 smmengine 訂單被拒 → 等每 6 小時的追蹤再重下
+SMM_ST_RETRYING  = "smm重下中"    # 6 小時追蹤重下「smm等待中」的列時,送出前先標
 
 # 從哪一行起才寫 AI下單 標記（G欄）
 AI_TAG_START_ROW = 818

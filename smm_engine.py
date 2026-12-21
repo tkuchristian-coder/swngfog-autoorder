@@ -11,9 +11,13 @@ I 欄狀態流:
                                         ─(Partial)──→ smm補單中 → smm處理中(J 欄接上補單編號)
   需要人看的情況(取消 / 補 3 次仍未完成 / 剩餘 < 5 / 下單錯誤 / 結果不明)→ 已通知人工 + 寄信
 
+同連結已有進行中訂單(smmengine 回 "You have active order with this link"):
+  - 新單被拒 → smm等待中(不寄信)→ 每 6 小時的追蹤 smm重下中 → 重下成功 smm處理中 / 仍被拒退回 smm等待中
+  - 補單被拒 → 維持 smm處理中(不寄信),6 小時後的追蹤再補
+
 防重複下單:
-  - 送出前先把 I 欄標成 smm下單中 / smm補單中,成功後 I、J 一次寫回。
-    若腳本在送出途中被砍,下一輪看到殘留的 smm下單中 / smm補單中 不會重下,而是寄信請人工確認。
+  - 送出前先把 I 欄標成 smm下單中 / smm補單中 / smm重下中,成功後 I、J 一次寫回。
+    若腳本在送出途中被砍,下一輪看到殘留的 smm下單中 / smm補單中 / smm重下中 不會重下,而是寄信請人工確認。
   - J 欄已有訂單編號但 I 欄被清空 → 不自動重下(寄信),要重下請同時清空 I、J。
 """
 
@@ -33,7 +37,7 @@ from config import (
     ALERT_EMAIL_TO, ALERT_EMAIL_FROM, ALERT_EMAIL_PASSWORD,
     SMM_API_URL, SMM_API_KEY, SMM_SERVICE_ID, SMM_SERVICES, SMM_START_ROW,
     SMM_MIN_QTY, SMM_MAX_QTY, SMM_MAX_REFILLS, SMM_TAG,
-    SMM_ST_PLACING, SMM_ST_ACTIVE, SMM_ST_REFILLING,
+    SMM_ST_PLACING, SMM_ST_ACTIVE, SMM_ST_REFILLING, SMM_ST_WAITING, SMM_ST_RETRYING,
 )
 
 CREDENTIALS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credentials.json")
@@ -131,6 +135,19 @@ def smm_add(link, qty):
         # 非 JSON 的 401/403/429 = 被防火牆擋在門外,請求沒進到系統
         raise SmmSystemic(f"HTTP {code}(非 JSON 回應,可能 IP 被擋或限流)")
     raise SmmUnknown(f"HTTP {code},回應:{str(j)[:200]}")
+
+
+def is_link_busy(err):
+    """smmengine 拒單原因是「同連結已有進行中訂單」(You have active order with this link)。"""
+    return "active order" in str(err).lower()
+
+
+def _parse_qty(qty_raw):
+    try:
+        qty = int(float(qty_raw))
+        return qty if qty == float(qty_raw) else None
+    except (ValueError, TypeError):
+        return None
 
 
 def smm_status_many(ids):
@@ -283,12 +300,7 @@ def place_new_orders(ws, all_rows, dry_run=False):
                     f"{info}\n確定要重新下單的話,請把 I 欄和 J 欄都清空。")
             continue
 
-        try:
-            qty = int(float(qty_raw))
-            if qty != float(qty_raw):
-                raise ValueError
-        except (ValueError, TypeError):
-            qty = None
+        qty = _parse_qty(qty_raw)
         if qty is None or qty < SMM_MIN_QTY or qty > SMM_MAX_QTY:
             reason = (f"數量「{qty_raw}」無法解析" if qty is None
                       else f"數量 {qty} 超出 smmengine 服務 {SMM_SERVICE_ID} 的範圍 {SMM_MIN_QTY}~{SMM_MAX_QTY}")
@@ -318,6 +330,10 @@ def place_new_orders(ws, all_rows, dry_run=False):
                            f"不需要改 Sheet。\n\n卡住的第一筆:\n{info}\n(此信約每小時寄一次,直到恢復)")
             return
         except ValueError as e:
+            if is_link_busy(e):
+                log(f"  [smm 同連結有進行中訂單] {e} → I=「{SMM_ST_WAITING}」,等每 6 小時的追蹤再重下")
+                write_i(ws, r, SMM_ST_WAITING)
+                continue
             log(f"  [smm 下單被拒] {e}")
             mark_manual(ws, r,
                 f"[smmengine] 下單被拒:{service} × {qty}(訂單#{order_no})",
@@ -355,6 +371,98 @@ def place_new_orders(ws, all_rows, dry_run=False):
 # 每 6 小時追蹤 + Partial 補單
 # ─────────────────────────────────────────────
 
+def _retry_waiting(ws, r, order_no, service, link_raw, qty_raw, ids, info,
+                   can_order, summary, dry_run):
+    """
+    重下「smm等待中」的列(之前因同連結有進行中訂單被拒)。
+    回傳 False 表示遇到整體錯誤(例如餘額不足),本輪之後不要再下單/補單。
+    """
+    if ids:
+        log(f"  列{r} #{order_no}「{SMM_ST_WAITING}」但 J 欄已有編號 {ids} → 通知人工")
+        summary["通知人工"] += 1
+        if not dry_run:
+            mark_manual(ws, r, f"[smmengine] ⚠️ 等待中的列 J 欄已有編號:訂單#{order_no}",
+                        f"I 欄是「{SMM_ST_WAITING}」但 J 欄已經有 smmengine 編號,為避免重複下單沒有重下:\n\n{info}\n"
+                        f"已下過的話 I 欄改「{SMM_ST_ACTIVE}」即可接回追蹤;確定要重下請清空 J 欄並把 I 欄改回「{SMM_ST_WAITING}」。")
+        return True
+
+    qty = _parse_qty(qty_raw)
+    link = normalize_link(link_raw)
+    if not link or qty is None or qty < SMM_MIN_QTY or qty > SMM_MAX_QTY:
+        reason = ("C 欄連結為空" if not link
+                  else f"數量「{qty_raw}」無法解析" if qty is None
+                  else f"數量 {qty} 超出範圍 {SMM_MIN_QTY}~{SMM_MAX_QTY}")
+        log(f"  列{r} #{order_no} 等待中但{reason} → 通知人工")
+        summary["通知人工"] += 1
+        if not dry_run:
+            mark_manual(ws, r, f"[smmengine] 需要人工:{service} × {qty_raw}(訂單#{order_no})",
+                        f"{reason},沒有自動重下:\n\n{info}\n手動處理完後請把 I 欄改成「完成」。")
+        return True
+
+    if not can_order:
+        log(f"  列{r} #{order_no} 等待中,本輪已停止下單,下一輪再試")
+        summary["略過"] += 1
+        return True
+
+    log(f"  列{r} #{order_no} 等待中 → 重下 {service} × {qty}  {link}")
+    if dry_run:
+        summary["重下"] += 1
+        return True
+
+    live_i, live_j = read_live_ij(ws, r)
+    if live_i != SMM_ST_WAITING or live_j:
+        log(f"    live sheet 已變動(I={live_i} J={live_j}),跳過")
+        summary["略過"] += 1
+        return True
+
+    write_i(ws, r, SMM_ST_RETRYING)
+    try:
+        oid = smm_add(link, qty)
+    except SmmSystemic as e:
+        log(f"    [smm 整體錯誤] {e} → 退回「{SMM_ST_WAITING}」,本輪停止下單")
+        write_i(ws, r, SMM_ST_WAITING)
+        send_email(f"[smmengine] ⛔ 重下失敗:{e}",
+                   f"smmengine 回應:{e}\n\n本輪停止下單/補單,6 小時後的追蹤會再試(不需要改 Sheet)。\n\n"
+                   f"卡住的第一筆:\n{info}")
+        summary["略過"] += 1
+        return False
+    except ValueError as e:
+        if is_link_busy(e):
+            log(f"    [同連結仍有進行中訂單] → 維持「{SMM_ST_WAITING}」,6 小時後再試")
+            write_i(ws, r, SMM_ST_WAITING)
+            summary["等待"] += 1
+            return True
+        log(f"    [smm 下單被拒] {e}")
+        summary["通知人工"] += 1
+        mark_manual(ws, r, f"[smmengine] 下單被拒:{service} × {qty}(訂單#{order_no})",
+                    f"smmengine 拒絕這筆下單,回應:{e}\n\n{info}\n"
+                    "請確認連結是否正確 / 貼文是否公開。要重下請把 I 欄清空;人工處理完請改「完成」。")
+        return True
+    except SmmUnknown as e:
+        log(f"    [smm 結果不明] {e}")
+        summary["通知人工"] += 1
+        mark_manual(ws, r, f"[smmengine] ⚠️ 下單結果不明,請確認:訂單#{order_no}",
+                    f"重下時發生錯誤,無法確定有沒有下成功:{e}\n\n{info}\n"
+                    "請到 smmengine 後台用連結搜尋確認:\n"
+                    "  - 有下成功 → 把訂單編號填進 J 欄,I 欄改「smm處理中」即可接回自動追蹤\n"
+                    f"  - 沒下成功 → I 欄改「{SMM_ST_WAITING}」,下次追蹤會再重下")
+        return True
+
+    for attempt in range(3):
+        try:
+            write_ij(ws, r, SMM_ST_ACTIVE, oid)
+            log(f"    [✓] 重下成功 smmengine 訂單 {oid},I=「{SMM_ST_ACTIVE}」J={oid}")
+            break
+        except Exception as e:
+            log(f"    [警告] 寫回 sheet 失敗({attempt + 1}/3):{e}")
+    else:
+        send_email(f"[smmengine] ⚠️ 已下單但寫回 Sheet 失敗:訂單#{order_no}",
+                   f"smmengine 已成功下單,訂單編號 {oid},但寫回 Sheet 失敗:\n\n{info}\n"
+                   f"請手動把 J 欄填 {oid}、I 欄改「{SMM_ST_ACTIVE}」。")
+    summary["重下"] += 1
+    return True
+
+
 def track_orders(dry_run=False):
     if not SMM_API_KEY:
         log("[smm] 未設定 SMMENGINE_API_KEY,結束")
@@ -366,7 +474,7 @@ def track_orders(dry_run=False):
     for idx in range(SMM_START_ROW - 1, len(all_rows)):
         row = all_rows[idx]
         status = _cell(row, COL_STATUS)
-        if status not in (SMM_ST_ACTIVE, SMM_ST_REFILLING):
+        if status not in (SMM_ST_ACTIVE, SMM_ST_REFILLING, SMM_ST_WAITING, SMM_ST_RETRYING):
             continue
         targets.append((idx + 1, _cell(row, COL_ORDER_NO), _cell(row, COL_SERVICE),
                         _cell(row, COL_LINK), _cell(row, COL_QTY), status,
@@ -385,7 +493,7 @@ def track_orders(dry_run=False):
         return
 
     can_order = True
-    summary = {"完成": 0, "進行中": 0, "補單": 0, "通知人工": 0, "略過": 0}
+    summary = {"完成": 0, "進行中": 0, "補單": 0, "重下": 0, "等待": 0, "通知人工": 0, "略過": 0}
     for row_num, order_no, service, link_raw, qty_raw, status, ids in targets:
         try:
             r = resolve_row(ws, order_no, row_num)
@@ -409,6 +517,25 @@ def track_orders(dry_run=False):
                     f"{info}\n請到 smmengine 後台確認:\n"
                     "  - 補單有下成功 → 把補單編號用逗號接在 J 欄後面,I 欄改「smm處理中」\n"
                     "  - 沒下成功 → I 欄改「smm處理中」,下次追蹤會重新判斷是否補單")
+            continue
+
+        if status == SMM_ST_RETRYING:
+            log(f"  列{r} #{order_no} 殘留「{SMM_ST_RETRYING}」,上一輪重下途中中斷 → 通知人工")
+            summary["通知人工"] += 1
+            if not dry_run:
+                mark_manual(ws, r,
+                    f"[smmengine] ⚠️ 下單結果不明,請確認:訂單#{order_no}",
+                    "上一輪追蹤重下這筆(原本因同連結有進行中訂單而等待)時腳本被中斷,"
+                    "無法確定有沒有下成功:\n\n"
+                    f"{info}\n請到 smmengine 後台用連結搜尋確認:\n"
+                    "  - 有下成功 → 把訂單編號填進 J 欄,I 欄改「smm處理中」即可接回自動追蹤\n"
+                    f"  - 沒下成功 → I 欄改「{SMM_ST_WAITING}」,下次追蹤會再重下")
+            continue
+
+        if status == SMM_ST_WAITING:
+            if not _retry_waiting(ws, r, order_no, service, link_raw, qty_raw, ids, info,
+                                  can_order, summary, dry_run):
+                can_order = False
             continue
 
         if not ids:
@@ -525,6 +652,11 @@ def track_orders(dry_run=False):
                 summary["略過"] += 1
                 continue
             except ValueError as e:
+                if is_link_busy(e):
+                    log(f"    [同連結有進行中訂單] {e} → 退回「{SMM_ST_ACTIVE}」,6 小時後再補")
+                    write_i(ws, r, SMM_ST_ACTIVE)
+                    summary["等待"] += 1
+                    continue
                 summary["通知人工"] += 1
                 mark_manual(ws, r, f"[smmengine] 補單被拒:{service}(訂單#{order_no})",
                             f"補 {remains} 個時 smmengine 拒絕,回應:{e}\n\n{info}\n處理完後請把 I 欄改成「完成」。")
