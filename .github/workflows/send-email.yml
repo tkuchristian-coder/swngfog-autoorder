@@ -1,0 +1,52 @@
+name: send email (manual)
+
+# 手動寄一封通知信到 ALERT_EMAIL_TO(Gmail App Password 只在 GitHub Secret,本機寄不了)
+on:
+  workflow_dispatch:
+    inputs:
+      subject:
+        description: '主旨'
+        required: true
+        type: string
+      body:
+        description: '內文'
+        required: true
+        type: string
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Send
+        env:
+          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD }}
+          SUBJECT: ${{ inputs.subject }}
+          BODY: ${{ inputs.body }}
+        run: |
+          python -u - <<'PY'
+          import os, smtplib, sys
+          from email.mime.text import MIMEText
+          from config import ALERT_EMAIL_FROM, ALERT_EMAIL_TO, ALERT_EMAIL_PASSWORD
+          if not ALERT_EMAIL_PASSWORD:
+              sys.exit("GMAIL_PASSWORD 未設定")
+          msg = MIMEText(os.environ["BODY"], "plain", "utf-8")
+          msg["Subject"] = os.environ["SUBJECT"]
+          msg["From"] = ALERT_EMAIL_FROM
+          msg["To"] = ALERT_EMAIL_TO
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+              smtp.login(ALERT_EMAIL_FROM, ALERT_EMAIL_PASSWORD)
+              smtp.sendmail(ALERT_EMAIL_FROM, ALERT_EMAIL_TO, msg.as_string())
+          print("[EMAIL 已寄出] 主旨:" + os.environ["SUBJECT"])
+          PY
